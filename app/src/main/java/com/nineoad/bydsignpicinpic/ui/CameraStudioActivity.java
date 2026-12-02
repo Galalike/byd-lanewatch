@@ -65,6 +65,9 @@ public class CameraStudioActivity extends AppCompatActivity implements TouchCali
     private View layoutStudio2DControls;
     private Spinner spinnerStudioModelPreset;
     private Switch swStudio3DMode;
+    private boolean ignoreInitialPresetSelection = true;
+    private String programmaticCamSlotKey = null;
+    private int programmaticCamSlotValue = -1;
 
     private SeekBar sbStudioPoleTilt, sbStudioCarBodyTilt, sbStudioPitchKeystone, sbStudioHorizonStraighten;
     private SeekBar sbStudioRollDeg, sbStudioCylindrical, sbStudioTrueLensK1, sbStudioZoom3D;
@@ -342,7 +345,6 @@ public class CameraStudioActivity extends AppCompatActivity implements TouchCali
 
         btnStudioSave = findViewById(R.id.btnStudioSave);
         btnStudioSave.setOnClickListener(v -> {
-            prefs.edit().putInt("mode", activeMode).apply();
             updateStudioGlParams();
             OverlayService.reapplyLive();
             Toast.makeText(this, tr("บันทึกค่ามุมกล้องและนำไปใช้กับหน้าต่าง PIP เรียบร้อย",
@@ -454,6 +456,13 @@ public class CameraStudioActivity extends AppCompatActivity implements TouchCali
                 if (suppressSync) return;
                 int targetType = (activeMode == 2) ? 4 : (isTurnRight ? 2 : 1);
                 String prefKey = (activeMode == 2) ? "rear_cam_index" : (isTurnRight ? "right_cam_index" : "left_cam_index");
+                if (prefKey.equals(programmaticCamSlotKey) && programmaticCamSlotValue == position) {
+                    programmaticCamSlotKey = null;
+                    programmaticCamSlotValue = -1;
+                    return;
+                }
+                programmaticCamSlotKey = null;
+                programmaticCamSlotValue = -1;
                 int defVal = (activeMode == 2) ? 1 : (isTurnRight ? 3 : 2);
                 int oldVal = prefs.getInt(prefKey, defVal);
                 if (oldVal != position) {
@@ -484,10 +493,16 @@ public class CameraStudioActivity extends AppCompatActivity implements TouchCali
                 getString(R.string.studio_model_dolphin),
                 getString(R.string.studio_model_seal)
             };
+            ignoreInitialPresetSelection = true;
             spinnerStudioModelPreset.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modelOptions));
+            spinnerStudioModelPreset.setSelection(0, false);
             spinnerStudioModelPreset.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
                 @Override public void onNothingSelected(AdapterView<?> parent) {}
                 @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                    if (ignoreInitialPresetSelection) {
+                        ignoreInitialPresetSelection = false;
+                        return;
+                    }
                     if (suppressSync) return;
                     if (position == 0) { // ATTO 3
                         OemRecommendedPreset.applyAtto3PerspectivePreset(prefs);
@@ -1373,7 +1388,10 @@ public class CameraStudioActivity extends AppCompatActivity implements TouchCali
                                                   : tr("กล้องซ้าย (Left)", "Left Camera"));
                     tvStudioCamSlotLabel.setText(tr("ลำดับพอร์ต " + camName + ":", camName + " Slot:"));
                 }
-                spinnerStudioCamSlot.setSelection(Math.max(0, Math.min(5, savedSlot)));
+                int clampedSlot = Math.max(0, Math.min(5, savedSlot));
+                programmaticCamSlotKey = prefKey;
+                programmaticCamSlotValue = clampedSlot;
+                spinnerStudioCamSlot.setSelection(clampedSlot, false);
             } else {
                 layoutStudioCamSlot.setVisibility(View.GONE);
             }

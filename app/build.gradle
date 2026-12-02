@@ -10,10 +10,21 @@ android {
         applicationId "com.byd.lanewatch"
         minSdk 24
         targetSdk 28
-        versionCode 115
-        versionName "1.0.10"
+        versionCode 116
+        versionName "1.0.11-beta"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
     }
 
     buildTypes {

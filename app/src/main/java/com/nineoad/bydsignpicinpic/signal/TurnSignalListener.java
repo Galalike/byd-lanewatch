@@ -105,6 +105,7 @@ public class TurnSignalListener {
     /* JADX INFO: Access modifiers changed from: private */
     public void pollLoop() {
         while (this.running) {
+            boolean parked = false;
             try {
                 long jCurrentTimeMillis = System.currentTimeMillis();
                 boolean panoProp = isBydPanoPropActive();
@@ -150,7 +151,12 @@ public class TurnSignalListener {
                 try {
                     com.nineoad.bydsignpicinpic.overlay.OverlayService overlay = com.nineoad.bydsignpicinpic.overlay.OverlayService.getInstance();
                     if (overlay != null && overlay.getBevAutomation() != null) {
+                        boolean wasParked = overlay.getBevAutomation().isParked();
                         overlay.getBevAutomation().poll(this.suppressed, this.state != 0);
+                        parked = overlay.getBevAutomation().isParked();
+                        if (wasParked != parked) {
+                            overlay.onGearParkStateChanged();
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -158,7 +164,10 @@ public class TurnSignalListener {
                 Log.w(TAG, "poll: " + th);
             }
             try {
-                Thread.sleep((this.state == 0 && !this.suppressed) ? IDLE_POLL_MS : POLL_MS);
+                long sleepMs = (this.state == 0 && !this.suppressed)
+                        ? (parked ? 180L : IDLE_POLL_MS)
+                        : POLL_MS;
+                Thread.sleep(sleepMs);
             } catch (InterruptedException unused) {
                 return;
             }
@@ -314,6 +323,7 @@ public class TurnSignalListener {
     /* JADX INFO: Access modifiers changed from: private */
     public void watchdogLoop() {
         while (this.running) {
+            boolean parked = false;
             try {
                 Thread.sleep(200L);
                 if (this.state != 0 && System.currentTimeMillis() - this.lastActiveMs > lingerMs) {

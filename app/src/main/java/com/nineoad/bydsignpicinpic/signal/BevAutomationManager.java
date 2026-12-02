@@ -163,6 +163,10 @@ public class BevAutomationManager {
         this.initialized = true;
     }
 
+    public boolean isParked() {
+        return this.currentGear == GEAR_P;
+    }
+
     /**
      * Polls current sensor values and updates automation triggers.
      * Called periodically (e.g. every 40-50ms).
@@ -172,10 +176,14 @@ public class BevAutomationManager {
      */
     public void poll(boolean oemCameraActive, boolean turnSignalActive) {
         int gear = queryGear();
+        this.currentGear = gear;
+        if (!this.enableExitPark && !this.enableSteering && this.activeTrigger == TRIGGER_NONE) {
+            this.lastGear = gear;
+            return;
+        }
         double angle = querySteeringAngle();
         double speed = querySpeed();
 
-        this.currentGear = gear;
         this.currentSteeringAngle = angle;
         this.currentSpeedKmh = speed;
 

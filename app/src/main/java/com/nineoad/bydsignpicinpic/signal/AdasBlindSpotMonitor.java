@@ -1,10 +1,12 @@
 package com.nineoad.bydsignpicinpic.signal;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import com.nineoad.bydsignpicinpic.autoservice.AutoserviceClient;
+import java.lang.reflect.Method;
 
 /**
  * ADAS Blind Spot Detection (BSD / BSM) monitor for BYD vehicles.
@@ -29,6 +31,7 @@ public class AdasBlindSpotMonitor {
         void onAlertChanged(boolean alertLeft, boolean alertRight);
     }
 
+    private final Context appContext;
     private final Callback callback;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Thread workerThread;
@@ -37,9 +40,38 @@ public class AdasBlindSpotMonitor {
     private volatile boolean lastRightAlert = false;
     private long lastAlertLTimeMs = 0L;
     private long lastAlertRTimeMs = 0L;
+    private Object radarDevice;
+    private Method radarGetProbesMethod;
+    private Method radarGetDistMethod;
+    private boolean radarInitAttempted = false;
 
     public AdasBlindSpotMonitor(Callback callback) {
+        this(null, callback);
+    }
+
+    public AdasBlindSpotMonitor(Context context, Callback callback) {
+        this.appContext = context != null ? context.getApplicationContext() : null;
         this.callback = callback;
+    }
+
+    private void ensureRadarDevice() {
+        if (radarInitAttempted || appContext == null) return;
+        radarInitAttempted = true;
+        try {
+            Class<?> radarCls = Class.forName("android.hardware.bydauto.radar.BYDAutoRadarDevice");
+            Method getInst = radarCls.getMethod("getInstance", Context.class);
+            Object dev = getInst.invoke(null, appContext);
+            if (dev != null) {
+                radarDevice = dev;
+                radarGetProbesMethod = radarCls.getMethod("getAllRadarProbeStates");
+                try {
+                    radarGetDistMethod = radarCls.getMethod("getAllRadarDistance");
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+            radarDevice = null;
+        }
     }
 
     public synchronized void start() {
@@ -79,6 +111,34 @@ public class AdasBlindSpotMonitor {
                 boolean rawAlertR = (frAlarm != null && frAlarm > 0 && frAlarm != 65535)
                         || (lcaR != null && lcaR > 0 && lcaR != 65535)
                         || (dowR != null && dowR > 0 && dowR != 65535);
+
+                // 2b. Rear-left (LR=2, L=4) and Rear-right (RR=3, R=5) radar proximity detection
+                ensureRadarDevice();
+                if (radarDevice != null && radarGetProbesMethod != null) {
+                    try {
+                        int[] probes = (int[]) radarGetProbesMethod.invoke(radarDevice);
+                        if (probes != null && probes.length >= 6) {
+                            if ((probes[2] >= 2 && probes[2] <= 4) || (probes[4] >= 2 && probes[4] <= 4)) {
+                                rawAlertL = true;
+                            }
+                            if ((probes[3] >= 2 && probes[3] <= 4) || (probes[5] >= 2 && probes[5] <= 4)) {
+                                rawAlertR = true;
+                            }
+                        }
+                        if (radarGetDistMethod != null) {
+                            int[] dists = (int[]) radarGetDistMethod.invoke(radarDevice);
+                            if (dists != null && dists.length >= 6) {
+                                if ((dists[2] >= 10 && dists[2] <= 145) || (dists[4] >= 10 && dists[4] <= 145)) {
+                                    rawAlertL = true;
+                                }
+                                if ((dists[3] >= 10 && dists[3] <= 145) || (dists[5] >= 10 && dists[5] <= 145)) {
+                                    rawAlertR = true;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
 
                 // 3. Hold smoothing so fast CAN pulse remains steady during the hazard window
                 long now = SystemClock.elapsedRealtime();

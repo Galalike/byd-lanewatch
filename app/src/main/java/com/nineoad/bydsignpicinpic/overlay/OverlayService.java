@@ -138,8 +138,8 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
     public static volatile int wheelStripWidthPx = 270;
     private volatile int steeringWheelSide = 0; // 0 = none, 1 = Left (FL), 2 = Right (FR)
     public static volatile int frontIndex = 4;
-    public static volatile int glRenderH = 1080;
-    public static volatile int glRenderW = 1920;
+    public static volatile int glRenderH = 540;
+    public static volatile int glRenderW = 960;
     public static volatile int leftCrop = 1;
     public static volatile int leftIndex = 2;
     public static volatile int leftRotationDeg = 270;
@@ -262,6 +262,8 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
     private boolean glLeftAttached = false;
     private boolean glRightAttached = false;
     private volatile boolean glWarmed = false;
+    private volatile boolean screenInteractive = true;
+    private android.content.BroadcastReceiver screenStateReceiver;
 
     @Override // android.app.Service
     public IBinder onBind(Intent intent) {
@@ -281,6 +283,10 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
     }
 
     public static int detectAvmCameraId() {
+        if (com.nineoad.bydsignpicinpic.camera.QCarCamFeed.isSupported()) {
+            Log.i(TAG, "DiLink 5.0 QCarCam detected (/vendor/lib64/libais_client.so); skipping BMM/AVMCamera probe");
+            return 0;
+        }
         try {
             Class<?> cls;
             try {
@@ -310,33 +316,59 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         } catch (Throwable t) {
             Log.d(TAG, "detectAvmCameraId via BmmCameraInfo: " + t.getMessage());
         }
-        try {
-            Class<?> spCls = Class.forName("android.os.SystemProperties");
-            java.lang.reflect.Method getM = spCls.getMethod("get", String.class);
-            String prop = (String) getM.invoke(null, "vehicle.config.cam_sort");
-            if (prop != null && !prop.isEmpty()) {
-                Log.i(TAG, "vehicle.config.cam_sort=" + prop);
-                if (prop.contains("pano_h=0") || prop.contains("pano_l=0")) return 0;
-                if (prop.contains("pano_h=1") || prop.contains("pano_l=1")) return 1;
-            }
-        } catch (Throwable t) {
-            Log.d(TAG, "detectAvmCameraId via SystemProperties: " + t.getMessage());
-        }
-        // Native panoramic width probe (width >= 3840 -> 5120x960 4-in-1 AVM strip)
-        int[] probeIds = {1, 2, 3, 4, 5, 0};
-        for (int candidate : probeIds) {
+        String[] propKeys = {"vehicle.config.cam_sort", "vendor.vehicle.config.cam_sort"};
+        for (String propKey : propKeys) {
             try {
-                android.hardware.JNIBMMCamera probe = new android.hardware.JNIBMMCamera(candidate);
-                int w = probe.nativeGetPreviewWidth();
-                int h = probe.nativeGetPreviewHeight();
-                try {
-                    probe.nativeClose();
-                } catch (Throwable ignored) {}
-                if (w >= 3840) {
-                    Log.i(TAG, "Native width probe detected 360 pano camera ID " + candidate + " (" + w + "x" + h + ")");
-                    return candidate;
+                Class<?> spCls = Class.forName("android.os.SystemProperties");
+                java.lang.reflect.Method getM = spCls.getMethod("get", String.class);
+                String prop = (String) getM.invoke(null, propKey);
+                if (prop != null && !prop.isEmpty()) {
+                    Log.i(TAG, propKey + "=" + prop);
+                    java.util.regex.Matcher matcher = java.util.regex.Pattern
+                            .compile("(?:pano_h|pano_l)\\s*[:=]\\s*(\\d+)")
+                            .matcher(prop);
+                    if (matcher.find()) {
+                        int parsedId = Integer.parseInt(matcher.group(1));
+                        Log.i(TAG, "Parsed AVM camera ID " + parsedId + " from " + propKey);
+                        return parsedId;
+                    }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                Log.d(TAG, "detectAvmCameraId via " + propKey + ": " + t.getMessage());
+            }
+        }
+        // Native panoramic width probe (super-frame strip: w >= 2560 && w >= 4*h, e.g. 5120x960)
+        // Must open() before reading preview dimensions; skips OMS/DMS cabin cameras (1920x1080 / 1280x720)
+        int[] probeIds = {1, 2, 0, 3, 4, 5};
+        for (int candidate : probeIds) {
+            android.hardware.JNIBMMCamera probe = null;
+            try {
+                probe = new android.hardware.JNIBMMCamera(candidate);
+                if (probe.nativeOpen(candidate)) {
+                    int w = probe.nativeGetPreviewWidth();
+                    int h = probe.nativeGetPreviewHeight();
+                    if (w >= 2560 && h > 0 && w >= 4 * h) {
+                        Log.i(TAG, "Native width probe detected 360 pano camera ID " + candidate + " (" + w + "x" + h + ")");
+                        return candidate;
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (probe != null) {
+                    try {
+                        probe.nativeClose();
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        // BYD100F / DiLink 100 fallback: static AVMCamera.open(id) fails BmmCameraInfo cam_sort check,
+        // while new AVMCamera(id, 0).open() succeeds and exposes the 5120x960 super-frame.
+        for (int candidate : probeIds) {
+            int[] dims = com.nineoad.bydsignpicinpic.camera.CameraFeed.probeAvmCameraInstanceSize(candidate);
+            if (dims != null && dims[0] >= 2560 && dims[1] > 0 && dims[0] >= 4 * dims[1]) {
+                Log.i(TAG, "AVMCamera(id, 0) probe detected 360 pano camera ID " + candidate + " (" + dims[0] + "x" + dims[1] + ")");
+                return candidate;
+            }
         }
         return 1;
     }
@@ -439,13 +471,36 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         this.listener = turnSignalListener;
         turnSignalListener.start();
 
-        this.adasMonitor = new com.nineoad.bydsignpicinpic.signal.AdasBlindSpotMonitor(new com.nineoad.bydsignpicinpic.signal.AdasBlindSpotMonitor.Callback() {
+        this.adasMonitor = new com.nineoad.bydsignpicinpic.signal.AdasBlindSpotMonitor(this, new com.nineoad.bydsignpicinpic.signal.AdasBlindSpotMonitor.Callback() {
             @Override
             public void onAlertChanged(boolean alertLeft, boolean alertRight) {
                 OverlayService.this.handleAdasAlert(alertLeft, alertRight);
             }
         });
-        this.adasMonitor.start();
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(android.content.Context.POWER_SERVICE);
+            this.screenInteractive = (pm == null) || pm.isInteractive();
+            this.screenStateReceiver = new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(android.content.Context ctx, Intent intent) {
+                    if (intent == null) return;
+                    String act = intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                        OverlayService.this.screenInteractive = false;
+                        OverlayService.this.main.post(OverlayService.this::syncWarmStandbyState);
+                    } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
+                        OverlayService.this.screenInteractive = true;
+                        OverlayService.this.main.post(OverlayService.this::syncWarmStandbyState);
+                    }
+                }
+            };
+            android.content.IntentFilter screenFilter = new android.content.IntentFilter();
+            screenFilter.addAction(Intent.ACTION_SCREEN_ON);
+            screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
+            registerReceiver(this.screenStateReceiver, screenFilter);
+        } catch (Throwable ignored) {
+        }
+        updateAdasMonitorState();
     }
 
     @Override // android.app.Service
@@ -549,6 +604,8 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
                         OverlayService.this.bevAutomation.reloadPreferences();
                     }
                     OverlayService.this.refreshView();
+                    OverlayService.this.updateAdasMonitorState();
+                    OverlayService.this.syncWarmStandbyState();
                     OverlayService.this.updateBlindSpotViews(OverlayService.this.pendingSide);
                 }
             });
@@ -801,6 +858,8 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
             @Override // android.view.ScaleGestureDetector.SimpleOnScaleGestureListener, android.view.ScaleGestureDetector.OnScaleGestureListener
             public void onScaleEnd(ScaleGestureDetector scaleGestureDetector) {
                 OverlayService.this.prefs.edit().putFloat(OverlayService.this.keyScale(), OverlayService.this.curScale()).apply();
+                OverlayService.this.resizeWindow();
+                OverlayService.this.updateRenderSize();
             }
         });
         final android.view.GestureDetector gestureDetector = new android.view.GestureDetector(this, new android.view.GestureDetector.SimpleOnGestureListener() {
@@ -946,9 +1005,46 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         }
     }
 
+    private boolean shouldKeepWarmStandby() {
+        int mode = (this.prefs != null) ? this.prefs.getInt("warm_standby_mode", 0) : 0;
+        if (mode == 2) return false;
+        if (mode == 1) {
+            boolean parked = (this.bevAutomation != null && this.bevAutomation.isParked());
+            return this.screenInteractive && !parked;
+        }
+        return true;
+    }
+
+    public void onGearParkStateChanged() {
+        this.main.post(this::syncWarmStandbyState);
+    }
+
+    private void syncWarmStandbyState() {
+        if (this.pendingSide != 0 || isStudioActive) {
+            return;
+        }
+        if (shouldKeepWarmStandby()) {
+            warmGl();
+        } else if (this.feed != null || this.glWarmed) {
+            stopFeed();
+            this.glWarmed = false;
+            Log.i(TAG, "Warm camera standby paused (parked/screen-off/disabled)");
+        }
+    }
+
+    private void updateAdasMonitorState() {
+        if (this.adasMonitor == null) return;
+        boolean alertEnabled = (this.prefs == null) || this.prefs.getBoolean("adas_bsd_warning_enabled", true);
+        if (alertEnabled && this.pendingSide != 0) {
+            this.adasMonitor.start();
+        } else {
+            this.adasMonitor.stop();
+        }
+    }
+
     /* JADX INFO: Access modifiers changed from: private */
     public void warmGl() {
-        if (this.glWarmed || this.glView == null || this.root == null || this.lp == null || this.wm == null) {
+        if (!shouldKeepWarmStandby() || this.glWarmed || this.glView == null || this.root == null || this.lp == null || this.wm == null) {
             return;
         }
         this.glWarmed = true;
@@ -1163,6 +1259,7 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
             loadQuadWheelTuning(this.prefs, this.glView);
         }
         this.pendingSide = i;
+        updateAdasMonitorState();
         boolean zHazard = i == 3;
         boolean zRear = i == 4;
         boolean zBev = i == 5;
@@ -1174,6 +1271,7 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
             this.isDualView = false;
         }
 
+        boolean wasColdStart = (this.feed == null);
         if (directMode) {
             if (this.surfaceTexture != null) {
                 ensureFeed();
@@ -1229,6 +1327,9 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
                 targetGlSide = 22;
             }
             this.glView.setDualMode(this.isDualView, targetGlSide);
+        }
+        if (wasColdStart && this.glView != null) {
+            this.glView.startWaitingForFreshFrame(500L);
         }
 
         updateRenderSize();
@@ -1495,6 +1596,11 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
 
         loadQuadWheelTuning(this.prefs, this.glView);
 
+        this.glView.setParams3DLeft(params3DL);
+        this.glView.setParams3DRight(params3DR);
+        this.glView.setParamsLeft(rotL, fineL, mirrorL, flipVL, cropL, strL, zoomL, cxL, cyL);
+        this.glView.setParamsRight(rotR, fineR, mirrorR, flipVR, cropR, strR, zoomR, cxR, cyR);
+
         if (this.pendingSide == 5) {
             // Standalone Front Wheel (11 = FL, 12 = FR)
             this.glView.setDualMode(false, this.steeringWheelSide == 2 ? 12 : 11);
@@ -1503,25 +1609,17 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
 
         if (!this.isDualView && this.pendingSide == 1 && this.steeringWheelSide != 0) {
             // Combined: Left Turn Signal (5:3) + Front-Left Wheel (Vertical on Right)
-            this.glView.setParams3DLeft(params3DL);
-            this.glView.setParamsLeft(rotL, fineL, mirrorL, flipVL, cropL, strL, zoomL, cxL, cyL);
             this.glView.setDualMode(false, 21);
             return;
         }
 
         if (!this.isDualView && this.pendingSide == 2 && this.steeringWheelSide != 0) {
             // Combined: Right Turn Signal (5:3) + Front-Right Wheel (Vertical on Right)
-            this.glView.setParams3DRight(params3DR);
-            this.glView.setParamsRight(rotR, fineR, mirrorR, flipVR, cropR, strR, zoomR, cxR, cyR);
             this.glView.setDualMode(false, 22);
             return;
         }
 
-        this.glView.setParams3DLeft(params3DL);
-        this.glView.setParams3DRight(params3DR);
         this.glView.setDualMode(this.isDualView, this.pendingSide);
-        this.glView.setParamsLeft(rotL, fineL, mirrorL, flipVL, cropL, strL, zoomL, cxL, cyL);
-        this.glView.setParamsRight(rotR, fineR, mirrorR, flipVR, cropR, strR, zoomR, cxR, cyR);
     }
     /* JADX INFO: Access modifiers changed from: private */
     public void ensureFeed() {
@@ -1590,15 +1688,53 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         this.panelRight.detach();
     }
 
+    private boolean isRightHandDriveDefault() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            String rudder = (String) sp.getMethod("get", String.class, String.class)
+                    .invoke(null, "persist.sys.vehicle_rudder_info", "");
+            if ("1".equals(rudder) || "0".equals(rudder)) {
+                return false;
+            }
+        } catch (Throwable unused) {
+        }
+        return true;
+    }
+
+    private boolean isAnchorRight() {
+        return this.prefs.getBoolean("pip_anchor_right", isRightHandDriveDefault());
+    }
+
+    private int resolveAnchoredTargetX(int screenW, int windowW, boolean anchorToRight) {
+        int rawX;
+        if (anchorToRight) {
+            int savedMarginRight = Math.max(0, this.prefs.getInt("pip_margin_right", 24));
+            rawX = screenW - windowW - savedMarginRight;
+        } else {
+            int savedMarginLeft = Math.max(0, this.prefs.getInt("pip_margin_left", 24));
+            rawX = savedMarginLeft;
+        }
+        return Math.max(0, Math.min(Math.max(0, screenW - windowW), rawX));
+    }
+
     /* JADX INFO: Access modifiers changed from: private */
     public void resizeWindow() {
-        int iScaled = scaled(baseWidth());
-        int iScaled2 = scaled(baseHeight());
-        if (this.lp.width == iScaled && this.lp.height == iScaled2) {
+        int newW = scaled(baseWidth());
+        int newH = scaled(baseHeight());
+        DisplayMetrics dm = new DisplayMetrics();
+        this.wm.getDefaultDisplay().getMetrics(dm);
+        int screenW = dm.widthPixels;
+        int screenH = dm.heightPixels;
+        int newX = resolveAnchoredTargetX(screenW, newW, isAnchorRight());
+        int savedY = Math.max(0, this.prefs.getInt("pip_anchor_y", this.lp.y));
+        int newY = Math.max(0, Math.min(Math.max(0, screenH - newH), savedY));
+        if (this.lp.width == newW && this.lp.height == newH && this.lp.x == newX && this.lp.y == newY) {
             return;
         }
-        this.lp.width = iScaled;
-        this.lp.height = iScaled2;
+        this.lp.width = newW;
+        this.lp.height = newH;
+        this.lp.x = newX;
+        this.lp.y = newY;
         try {
             this.wm.updateViewLayout(this.root, this.lp);
         } catch (Throwable unused) {
@@ -1608,12 +1744,14 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
 
     private android.animation.ValueAnimator slideInAnimator;
 
-    private void animateSlideInFromRight(final int targetX) {
+    private void animateSlideIn(final int targetX, boolean anchorToRight) {
         if (this.slideInAnimator != null && this.slideInAnimator.isRunning()) {
             this.slideInAnimator.cancel();
         }
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int startX = Math.max(targetX + 60, Math.min(dm.widthPixels, targetX + 160));
+        int startX = anchorToRight
+                ? Math.max(targetX + 60, Math.min(dm.widthPixels, targetX + 160))
+                : Math.min(targetX - 60, Math.max(-this.lp.width, targetX - 160));
         this.lp.x = startX;
         try {
             this.wm.updateViewLayout(this.root, this.lp);
@@ -1648,38 +1786,18 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         int screenW = displayMetrics.widthPixels;
         int screenH = displayMetrics.heightPixels;
 
-        int targetX;
-        int targetY;
-
-        if (this.pendingSide == 4) { // Digital rearview mirror mode
-            int defX = Math.max(0, (screenW - this.lp.width) / 2);
-            int defY = 24;
-            targetX = this.prefs.getInt(keyX(), defX);
-            targetY = this.prefs.getInt(keyY(), defY);
-        } else {
-            // Locked edge-anchored position across single/dual/hazard/BEV modes!
-            boolean anchorToRight = this.prefs.getBoolean("pip_anchor_right", true);
-            int savedMarginRight = this.prefs.getInt("pip_margin_right", 24);
-            int savedMarginLeft = this.prefs.getInt("pip_margin_left", 24);
-            int savedY = this.prefs.getInt("pip_anchor_y", 100);
-
-            if (anchorToRight) {
-                targetX = screenW - this.lp.width - savedMarginRight;
-            } else {
-                targetX = savedMarginLeft;
-            }
-            targetY = savedY;
-        }
-
-        // Clamp safely inside visible display bounds
-        targetX = Math.max(0, Math.min(screenW - this.lp.width, targetX));
-        targetY = Math.max(0, Math.min(screenH - this.lp.height, targetY));
+        // Unified anchor across ALL modes (Single, Combined Wheel, Dual, Hazard, Rearview, Curb):
+        // preserves the user's dragged edge margin (right on RHD / left on LHD or left-dragged) and Y.
+        boolean anchorToRight = isAnchorRight();
+        int targetX = resolveAnchoredTargetX(screenW, this.lp.width, anchorToRight);
+        int savedY = Math.max(0, this.prefs.getInt("pip_anchor_y", 100));
+        int targetY = Math.max(0, Math.min(Math.max(0, screenH - this.lp.height), savedY));
 
         boolean comingFromOffscreen = (this.lp.x >= screenW || this.lp.x < -1000);
         this.lp.y = targetY;
 
         if (comingFromOffscreen) {
-            animateSlideInFromRight(targetX);
+            animateSlideIn(targetX, anchorToRight);
         } else {
             this.lp.x = targetX;
             try {
@@ -1699,7 +1817,7 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         }
         this.lp.flags = 40 | 16 | 512;
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        this.lp.x = dm.widthPixels + 500;
+        this.lp.x = isAnchorRight() ? (dm.widthPixels + 500) : -(Math.max(this.lp.width, 800) + 500);
         this.lp.y = this.prefs.getInt("pip_anchor_y", 100);
         try {
             this.wm.updateViewLayout(this.root, this.lp);
@@ -1787,13 +1905,16 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         }
         int singleW = baseSingleWidth();
         int singleH = baseSingleHeight();
-        if (this.isDualView) {
-            int renderH = Math.max(1, Math.round(1920.0f * (float) singleH / (float) (singleW * 2)));
-            this.glView.setRenderSize(1920, renderH);
-        } else {
-            int renderH = Math.max(1, Math.round(1920.0f * (float) singleH / (float) singleW));
-            this.glView.setRenderSize(1920, renderH);
-        }
+        int totalBaseW = this.isDualView ? (singleW * 2) : singleW;
+        int winW = Math.round(totalBaseW * curScale());
+        // Match active PiP window pixels with +15% headroom for crisp scaling without 1920px oversampling.
+        // Aspect ratio (renderW : renderH == totalBaseW : singleH) stays identical so calibrated angles do not shift.
+        boolean wideMode = this.isDualView || this.pendingSide == 4;
+        int minW = wideMode ? 768 : 720;
+        int maxW = wideMode ? 1440 : 1280;
+        int renderW = Math.max(minW, Math.min(maxW, Math.round(winW * 1.15f)));
+        int renderH = Math.max(1, Math.round(renderW * (float) singleH / (float) totalBaseW));
+        this.glView.setRenderSize(renderW, renderH);
     }
 
     /* JADX INFO: Access modifiers changed from: private */
@@ -1890,12 +2011,12 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
         if (overlayService.glView != null) {
             loadQuadWheelTuning(overlayService.prefs, overlayService.glView);
         }
+        overlayService.pushGlParams();
         if (overlayService.pendingSide == 0) {
             return;
         }
         overlayService.applyWindowForMode();
         overlayService.updateRenderSize();
-        overlayService.pushGlParams();
         if (overlayService.panoView != null) {
             overlayService.panoView.reapplyTuning();
         }
@@ -2131,13 +2252,17 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
 
         if (isStudioActive && (this.studioSurfaceL != null || this.studioSurfaceR != null || this.studioSurfaceRear != null)) {
             attachStudioSurfaces(this.studioSurfaceL, this.studioSurfaceR, this.studioSurfaceRear);
-        } else {
+        } else if (shouldKeepWarmStandby()) {
             // Keep CameraFeed warm at 1 FPS in standby & keep Left/Right GL surfaces attached!
             syncGl();
             if (this.feed != null) {
                 this.feed.setFps(1);
             }
+        } else {
+            stopFeed();
+            this.glWarmed = false;
         }
+        updateAdasMonitorState();
         parkWindowOffscreen();
         if (this.btnSwitchCam != null) {
             this.btnSwitchCam.setVisibility(8);
@@ -2151,10 +2276,17 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
 
     private void stopFeed() {
         detachPanels();
+        this.glLeftAttached = false;
+        this.glRightAttached = false;
+        this.glRearAttached = false;
+        this.glBevAttached = false;
         CameraFeed cameraFeed = this.feed;
         if (cameraFeed != null) {
             cameraFeed.stop();
             this.feed = null;
+        }
+        if (this.glView != null) {
+            this.glView.resetWarmState();
         }
     }
 
@@ -2675,6 +2807,13 @@ public class OverlayService extends Service implements TextureView.SurfaceTextur
     @Override // android.app.Service
     public void onDestroy() {
         sInstance = null;
+        if (this.screenStateReceiver != null) {
+            try {
+                unregisterReceiver(this.screenStateReceiver);
+            } catch (Throwable ignored) {
+            }
+            this.screenStateReceiver = null;
+        }
         if (this.adasMonitor != null) {
             this.adasMonitor.stop();
             this.adasMonitor = null;

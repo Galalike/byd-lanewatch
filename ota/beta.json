@@ -1,17 +1,15 @@
 {
-  "versionCode": 113,
-  "versionName": "1.0.9-beta",
-  "url": "https://github.com/Galalike/byd-lanewatch/releases/download/v1.0.9-beta/BYDLaneWatch_v1.0.9-beta.apk",
-  "size": 59880228,
-  "releaseDate": "2026-11-11",
+  "versionCode": 116,
+  "versionName": "1.0.11-beta",
+  "url": "https://github.com/Galalike/byd-lanewatch/releases/download/v1.0.11-beta/BYDLaneWatch_v1.0.11-beta.apk",
+  "size": 60158951,
+  "releaseDate": "2026-12-02",
   "channel": "beta",
-  "whatsNew": "• 3D Perspective Lens Rectification: Full OpenGL ES 3D homography & unwarp shader replacing 2D stretch/distortion with true perspective calibration.\n• Fixed 5:3 PIP Aspect Ratio: Adjusted turn signal PIP frame to 672x405 (5:3) to eliminate unnatural vehicle and road distortion.\n• BYD ATTO 3 Factory Recommended Preset: Pre-calibrated factory parameters optimized for BYD ATTO 3 wing mirror camera angles, with model preset selection for future Dolphin & Seal models.\n• Integrated Camera Studio 3D Controls: Fine-grained slider and stepper adjustments for Keystone Pitch, Pole Plumb, Car Body Plumb, Horizon straightener, Panini Cylindrical curve, Roll deg, Global Scale & Zoom, and Pan In/Out/X/Y.\n• Preserved Legacy 2D Modes: Mode 2 (Rearview) and Mode 3 (Wheel blindspot) continue to utilize dedicated 2D crop settings without regression.",
+  "whatsNew": "• Sealion 7 (DiLink 5.0 / SA8155P) Support: Added native Qualcomm AIS/QCarCam JNI bridge (libqcarcam_lanewatch.so) enabling Digital Rearview Mirror (ID 2) and Left/Right turn PiP (ID 3 / ID 1), and bypassed legacy bmmcamera probes on DiLink 5.0.\n• Sealion 5 DM-i & BYD100F (DiLink 100) Fix: Fixed black screen on vehicles where ID 0/1 are OMS/DMS cabin cameras and pano_h is ID 2, with proper nativeOpen() super-frame width probing and AVMCamera(id, 0).open() fallback.\n• Launcher Performance & Safety Improvements: Added Warm Standby power management (screen-off/parked pause), unified RHD/LHD PiP edge anchoring, dynamic GL render sizing, Camera Studio preset/slot sync fix, and rear radar proximity BSD fallback.",
   "notes": [
-    "Beta Release v1.0.9-beta",
-    "3D Perspective Lens Rectification & Hardware Shader Pipeline",
-    "Calibrated 5:3 PIP aspect ratio (672x405 px) eliminating image distortion",
-    "BYD ATTO 3 Factory Recommended Presets baked into app defaults and migration",
-    "Dedicated 3D adjustment controls in Camera Studio with visual alignment guides",
-    "Full backwards compatibility for Mode 2 (Rearview) and Mode 3 (Wheel) 2D crops"
+    "Beta Release v1.0.11-beta",
+    "DiLink 5.0 (Sealion 7) native QCarCam bridge for Digital Rearview Mirror & Turn PiP",
+    "BYD100F / Sealion 5 DM-i Camera ID 2 & AVMCamera instance open() fallback",
+    "Warm standby mode, unified PiP anchoring, dynamic render scaling, and rear radar BSD fallback"
   ]
 }

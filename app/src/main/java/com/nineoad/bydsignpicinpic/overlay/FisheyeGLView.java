@@ -155,13 +155,17 @@ public class FisheyeGLView extends GLSurfaceView {
     };
 
     public void startWaitingForFreshFrame() {
+        startWaitingForFreshFrame(140L);
+    }
+
+    public void startWaitingForFreshFrame(long timeoutMs) {
         this.waitingForFrame = true;
         this.freshFrameL = false;
         this.freshFrameR = false;
         this.freshFrameRear = false;
         removeCallbacks(this.frameTimeoutRunnable);
-        // Timeout fallback: if camera HAL is delayed, release after 140ms (~3-4 frames at 25fps)
-        postDelayed(this.frameTimeoutRunnable, 140L);
+        // Timeout fallback: if camera HAL is delayed, release after timeoutMs
+        postDelayed(this.frameTimeoutRunnable, timeoutMs);
         requestRender(); // Immediately clears to transparent black
     }
 
@@ -356,7 +360,7 @@ public class FisheyeGLView extends GLSurfaceView {
 
     private void init() {
         setEGLContextClientVersion(2);
-        setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+        setEGLConfigChooser(8, 8, 8, 8, 0, 0);
         setZOrderOnTop(false);
         setZOrderMediaOverlay(true);
         getHolder().setFormat(android.graphics.PixelFormat.TRANSLUCENT);
